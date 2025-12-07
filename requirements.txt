@@ -1,0 +1,6 @@
+opencv-python>=4.8.0
+mediapipe-silicon==0.10.14; platform_machine=="arm64"
+mediapipe==0.10.14; platform_machine!="arm64"
+numpy>=1.21.0,<2.0.0
+protobuf>=3.20.0,<4.0.0
+Pillow>=9.0.0
