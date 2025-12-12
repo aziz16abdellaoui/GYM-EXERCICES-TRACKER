@@ -12,7 +12,8 @@ class FitnessTrackerGUI:
     
     Features:
     - Video file selection
-    - Manual exercise selection (bicep , pushup, deadlift)
+    - Webcam support
+    - Manual exercise selection (bicep, pushup, deadlift)
     - Real-time pose visualization with skeleton overlay
     - Live rep counting and state tracking
     - 60 FPS display with high-quality rendering
@@ -28,6 +29,7 @@ class FitnessTrackerGUI:
         # Application state
         self.video_path = None
         self.is_processing = False
+        self.is_webcam = False  # Flag to track if using webcam
         self.cap = None  # Video capture object
         self.pose_estimator = None  # BlazePose model
         self.exercise_tracker = None  # Rep counter
@@ -79,6 +81,20 @@ class FitnessTrackerGUI:
             cursor='hand2'
         )
         self.select_btn.pack(side=tk.LEFT, padx=10)
+        
+        self.webcam_btn = tk.Button(
+            control_frame,
+            text="📷 Use Webcam",
+            command=self.use_webcam,
+            font=("Arial", 12, "bold"),
+            bg='#9C27B0',
+            fg='white',
+            padx=20,
+            pady=10,
+            relief=tk.FLAT,
+            cursor='hand2'
+        )
+        self.webcam_btn.pack(side=tk.LEFT, padx=10)
         
         self.start_btn = tk.Button(
             control_frame,
@@ -150,7 +166,7 @@ class FitnessTrackerGUI:
         
         self.video_label = tk.Label(
             video_frame,
-            text="Video will appear here\n\nSelect a workout video to begin",
+            text="Video will appear here\n\nSelect a workout video or use webcam to begin",
             font=("Arial", 14),
             bg='#2d2d2d',
             fg='#666666',
@@ -298,19 +314,29 @@ class FitnessTrackerGUI:
         
         if file_path:
             self.video_path = file_path
+            self.is_webcam = False
             filename = file_path.split('/')[-1]
             self.file_label.config(text=f"Selected: {filename}")
             self.start_btn.config(state=tk.NORMAL)
             self.status_label.config(text=f"Video loaded: {filename}")
     
+    def use_webcam(self):
+        """Set up webcam as input source."""
+        self.video_path = None
+        self.is_webcam = True
+        self.file_label.config(text="Using: Webcam")
+        self.start_btn.config(state=tk.NORMAL)
+        self.status_label.config(text="Webcam ready")
+    
     def start_processing(self):
-        """Start processing the video."""
-        if not self.video_path:
-            messagebox.showwarning("No Video", "Please select a video file first.")
+        """Start processing the video or webcam."""
+        if not self.video_path and not self.is_webcam:
+            messagebox.showwarning("No Input", "Please select a video file or use webcam.")
             return
         
         self.is_processing = True
         self.select_btn.config(state=tk.DISABLED)
+        self.webcam_btn.config(state=tk.DISABLED)
         self.start_btn.config(state=tk.DISABLED)
         self.stop_btn.config(state=tk.NORMAL)
         
@@ -332,11 +358,14 @@ class FitnessTrackerGUI:
         self.exercise_tracker = ExerciseTracker(selected_exercise)
         
         # Start processing in a separate thread
-        thread = threading.Thread(target=self.process_video, daemon=True)
+        if self.is_webcam:
+            thread = threading.Thread(target=self.process_webcam, daemon=True)
+        else:
+            thread = threading.Thread(target=self.process_video, daemon=True)
         thread.start()
     
     def stop_processing(self):
-        """Stop processing the video."""
+        """Stop processing the video or webcam."""
         self.is_processing = False
         self.root.after(100, self._cleanup_after_stop)
     
@@ -344,6 +373,7 @@ class FitnessTrackerGUI:
         """Cleanup after stopping."""
         try:
             self.select_btn.config(state=tk.NORMAL)
+            self.webcam_btn.config(state=tk.NORMAL)
             self.start_btn.config(state=tk.NORMAL)
             self.stop_btn.config(state=tk.DISABLED)
             self.status_label.config(text="Stopped")
@@ -356,6 +386,93 @@ class FitnessTrackerGUI:
                 self.pose_estimator = None
         except:
             pass
+    
+    def process_webcam(self):
+        """Process webcam feed in real-time."""
+        try:
+            self.cap = cv2.VideoCapture(0)  # 0 for default webcam
+            
+            if not self.cap.isOpened():
+                messagebox.showerror("Error", "Could not open webcam.")
+                self.stop_processing()
+                return
+            
+            # Get webcam properties
+            frame_width = int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+            frame_height = int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+            
+            # Initialize models
+            self.pose_estimator = PoseEstimator(model_complexity=1)
+            
+            self.status_label.config(text=f"Webcam Active: {frame_width}x{frame_height}")
+            
+            frame_count = 0
+            import time
+            
+            while self.is_processing and self.cap.isOpened():
+                if not self.is_processing:
+                    break
+                    
+                ret, frame = self.cap.read()
+                if not ret:
+                    break
+                
+                frame_count += 1
+                
+                # Detect pose
+                results, _ = self.pose_estimator.detect_pose(frame)
+                landmarks = self.pose_estimator.extract_landmarks(results)
+                
+                # Track exercise and count reps
+                angle = None
+                state = "--"
+                rep_count = 0
+                
+                if self.detection_complete and self.exercise_tracker:
+                    angle, state, rep_count = self.exercise_tracker.update(
+                        landmarks, frame_width, frame_height, self.pose_estimator
+                    )
+                    
+                    # Update stats
+                    self.root.after(0, lambda r=rep_count: self.rep_label.config(text=str(r)))
+                    self.root.after(0, lambda s=state: self.state_label.config(
+                        text=s.upper(),
+                        fg='#00ff00' if s == 'up' else '#ffaa00'
+                    ))
+                    if angle:
+                        self.root.after(0, lambda a=angle: self.angle_label.config(text=f"{int(a)}°"))
+                
+                # Draw landmarks and skeleton
+                frame = self.pose_estimator.draw_landmarks(frame, results)
+                
+                # Add text overlay
+                self._draw_overlay_webcam(frame, angle, state, rep_count)
+                
+                # No progress bar for webcam (continuous stream)
+                self.root.after(0, lambda: self.progress.config(value=0))
+                self.root.after(0, lambda: self.progress_label.config(text="Live"))
+                
+                # Display frame
+                self.display_frame(frame)
+                
+                try:
+                    self.root.update()
+                except:
+                    break
+                    
+                if not self.is_processing:
+                    break
+                
+                time.sleep(0.016)  # ~60 FPS
+            
+            self.stop_processing()
+            
+        except Exception as e:
+            try:
+                messagebox.showerror("Error", f"An error occurred:\n{str(e)}")
+            except:
+                print(f"Error: {str(e)}")
+            self.stop_processing()
     
     def process_video(self):
         """Process video and update display in real-time."""
@@ -376,19 +493,15 @@ class FitnessTrackerGUI:
             # Initialize models
             self.pose_estimator = PoseEstimator(model_complexity=1)
             
-            # Exercise already selected by user, no need for detector
-            # self.exercise_detector = ExerciseDetector()
-            
             self.status_label.config(text=f"Processing: {frame_width}x{frame_height} @ 60fps (Display)")
             
             frame_count = 0
-            display_fps = 60  # Force 60 FPS display for smooth playback
-            delay = int(1000 / display_fps)  # ~16.67ms between frames for 60 FPS
+            display_fps = 60
+            delay = int(1000 / display_fps)
             
             import time
             
             while self.is_processing and self.cap.isOpened():
-                # Check stop flag more frequently
                 if not self.is_processing:
                     break
                     
@@ -397,14 +510,14 @@ class FitnessTrackerGUI:
                     break
                 
                 frame_count += 1
+                
                 # Detect pose
                 results, _ = self.pose_estimator.detect_pose(frame)
                 landmarks = self.pose_estimator.extract_landmarks(results)
                 
-                # Track exercise and count reps (no detection phase needed)
+                # Track exercise and count reps
                 angle = None
                 state = "--"
-                rep_count = 0
                 rep_count = 0
                 
                 if self.detection_complete and self.exercise_tracker:
@@ -435,13 +548,11 @@ class FitnessTrackerGUI:
                 # Display frame
                 self.display_frame(frame)
                 
-                # Control playback speed - use time.sleep instead of cv2.waitKey
                 try:
                     self.root.update()
                 except:
                     break
                     
-                # Check stop flag again
                 if not self.is_processing:
                     break
                     
@@ -468,7 +579,7 @@ class FitnessTrackerGUI:
             self.stop_processing()
     
     def _draw_overlay(self, frame, angle, state, rep_count, frame_count, total_frames):
-        """Draw information overlay on frame."""
+        """Draw information overlay on frame (for video files)."""
         height, width = frame.shape[:2]
         
         # Small info box at top
@@ -483,6 +594,25 @@ class FitnessTrackerGUI:
         else:
             cv2.putText(frame, "Processing...", (20, 45),
                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
+    
+    def _draw_overlay_webcam(self, frame, angle, state, rep_count):
+        """Draw information overlay on frame (for webcam)."""
+        height, width = frame.shape[:2]
+        
+        # Small info box at top
+        cv2.rectangle(frame, (10, 10), (300, 80), (0, 0, 0), -1)
+        cv2.rectangle(frame, (10, 10), (300, 80), (0, 255, 0), 2)
+        
+        if self.exercise_tracker:
+            cv2.putText(frame, f"Reps: {rep_count}", (20, 40),
+                       cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
+            cv2.putText(frame, f"State: {state.upper()}", (20, 65),
+                       cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 0), 2)
+        
+        # Add "LIVE" indicator
+        cv2.circle(frame, (width - 80, 30), 8, (0, 0, 255), -1)
+        cv2.putText(frame, "LIVE", (width - 65, 38),
+                   cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
     
     def display_frame(self, frame):
         """Display frame in the GUI with high quality."""
@@ -499,7 +629,7 @@ class FitnessTrackerGUI:
             new_width = int(width * scale)
             new_height = int(height * scale)
             
-            # Use LANCZOS for high-quality resizing (smoother than default)
+            # Use LANCZOS for high-quality resizing
             frame_resized = cv2.resize(frame_rgb, (new_width, new_height), interpolation=cv2.INTER_LANCZOS4)
             
             # Convert to ImageTk
@@ -510,7 +640,7 @@ class FitnessTrackerGUI:
             self.video_label.imgtk = imgtk
             self.video_label.configure(image=imgtk, text="")
         except Exception as e:
-            pass  # Silently handle display errors
+            pass
     
     def on_closing(self):
         """Handle window closing."""
